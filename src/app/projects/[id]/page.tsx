@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/UserContext';
 import { 
@@ -19,7 +19,12 @@ import {
   FolderOpen,
   ListChecks,
   CheckCircle2,
-  RefreshCw
+  RefreshCw,
+  MessageSquare,
+  Send,
+  Trash2,
+  ClipboardList,
+  FileText
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -74,7 +79,25 @@ export default function ProjectWorkspacePage({
   const [activeBranchId, setActiveBranchId] = useState<string | null>(null);
   const [selectedNode, setSelectedNode] = useState<Node | null>(null);
   
-  const [activeTab, setActiveTab] = useState<'canvas' | 'analysis'>('canvas');
+  const [activeTab, setActiveTab] = useState<'canvas' | 'collaboration' | 'analysis'>('canvas');
+
+  // Collaboration Space State
+  const [chatMessages, setChatMessages] = useState<any[]>([]);
+  const [chatInput, setChatInput] = useState('');
+  const [sendingChat, setSendingChat] = useState(false);
+
+  const [commonTasks, setCommonTasks] = useState<any[]>([]);
+  const [newTaskTitle, setNewTaskTitle] = useState('');
+  const [newTaskAssigneeId, setNewTaskAssigneeId] = useState('');
+  const [taskFilter, setTaskFilter] = useState<'ALL' | 'MINE' | 'PENDING' | 'COMPLETED'>('ALL');
+  const [taskSubmitting, setTaskSubmitting] = useState(false);
+
+  const [notesContent, setNotesContent] = useState('');
+  const [notesSaving, setNotesSaving] = useState(false);
+  const [notesMetadata, setNotesMetadata] = useState<{ updatedBy: string; updatedAt: string } | null>(null);
+
+  const chatEndRef = useRef<HTMLDivElement>(null);
+  const isSubmittingRef = useRef<Record<string, boolean>>({});
   const [analysis, setAnalysis] = useState<any | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
 
@@ -95,6 +118,7 @@ export default function ProjectWorkspacePage({
   const [showBranchModal, setShowBranchModal] = useState(false);
   const [showNodeModal, setShowNodeModal] = useState(false);
   const [nodeModalMode, setNodeModalMode] = useState<'create' | 'edit'>('create');
+  const [nodeModalTab, setNodeModalTab] = useState<'info' | 'commits' | 'tasks'>('info');
 
   // Form states
   const [inviteEmail, setInviteEmail] = useState('');
@@ -105,6 +129,22 @@ export default function ProjectWorkspacePage({
   const [newBranchParentId, setNewBranchParentId] = useState('');
   const [branchSubmitting, setBranchSubmitting] = useState(false);
   const [branchError, setBranchError] = useState('');
+
+  // Branch Edit States
+  const [showBranchEditModal, setShowBranchEditModal] = useState(false);
+  const [editingBranchId, setEditingBranchId] = useState<string | null>(null);
+  const [editingBranchName, setEditingBranchName] = useState('');
+  const [editingBranchParentId, setEditingBranchParentId] = useState('');
+  const [branchEditSubmitting, setBranchEditSubmitting] = useState(false);
+  const [branchEditError, setBranchEditError] = useState('');
+
+  // Node Merge States
+  const [showMergeModal, setShowMergeModal] = useState(false);
+  const [mergeSourceNode, setMergeSourceNode] = useState<Node | null>(null);
+  const [mergeTargetNode, setMergeTargetNode] = useState<Node | null>(null);
+  const [mergeTitle, setMergeTitle] = useState('');
+  const [mergeSubmitting, setMergeSubmitting] = useState(false);
+  const [mergeError, setMergeError] = useState('');
 
   // Node form states
   const [nodeTitle, setNodeTitle] = useState('');
@@ -271,12 +311,276 @@ export default function ProjectWorkspacePage({
     return () => clearTimeout(delayDebounceFn);
   }, [searchQuery, projectId]);
 
+  // Fetch collaboration endpoints
+  const fetchChatMessages = async (pId: string) => {
+    try {
+      const res = await fetch(`/api/projects/${pId}/chat`);
+      if (res.ok) {
+        const data = await res.json();
+        const newMsgs = data.messages || [];
+        setChatMessages((prev) => {
+          // Check if contents actually changed to avoid unnecessary re-renders
+          if (prev.length === newMsgs.length && 
+              (prev.length === 0 || prev[prev.length - 1].id === newMsgs[newMsgs.length - 1].id)) {
+            return prev; // No change, return previous state reference
+          }
+          return newMsgs;
+        });
+      }
+    } catch (err) {
+      console.error('Failed to fetch chat messages:', err);
+    }
+  };
+
+  const fetchCommonTasks = async (pId: string) => {
+    try {
+      const res = await fetch(`/api/projects/${pId}/tasks`);
+      if (res.ok) {
+        const data = await res.json();
+        const newTasks = data.tasks || [];
+        setCommonTasks((prev) => {
+          if (prev.length === newTasks.length &&
+              (prev.length === 0 || prev[0].id === newTasks[0].id)) { // sorted desc, check first task
+            return prev;
+          }
+          return newTasks;
+        });
+      }
+    } catch (err) {
+      console.error('Failed to fetch common tasks:', err);
+    }
+  };
+
+  const fetchCommonNotes = async (pId: string) => {
+    try {
+      const res = await fetch(`/api/projects/${pId}/notes`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.note) {
+          setNotesContent(data.note.content || '');
+          setNotesMetadata({
+            updatedBy: data.note.updatedBy?.name || 'Unknown',
+            updatedAt: new Date(data.note.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          });
+        } else {
+          setNotesContent('');
+          setNotesMetadata(null);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to fetch common notes:', err);
+    }
+  };
+
+  const fetchCollaborationData = async (pId: string) => {
+    await Promise.all([
+      fetchChatMessages(pId),
+      fetchCommonTasks(pId),
+      fetchCommonNotes(pId),
+    ]);
+  };
+
+  useEffect(() => {
+    if (!projectId || activeTab !== 'collaboration') return;
+    
+    // Initial fetch
+    fetchCollaborationData(projectId);
+
+    // Poll chat and tasks every 4 seconds
+    const interval = setInterval(() => {
+      fetchChatMessages(projectId);
+      fetchCommonTasks(projectId);
+    }, 4000);
+
+    return () => clearInterval(interval);
+  }, [projectId, activeTab]);
+
+  // Keep scroll behaviour under control: only scroll when messages count grows
+  const [prevMessagesLength, setPrevMessagesLength] = useState(0);
+
+  useEffect(() => {
+    if (activeTab === 'collaboration' && chatMessages.length > prevMessagesLength) {
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      setPrevMessagesLength(chatMessages.length);
+    }
+  }, [chatMessages, activeTab, prevMessagesLength]);
+
+  // Scroll to bottom once when tab switches to collaboration
+  useEffect(() => {
+    if (activeTab === 'collaboration') {
+      const timer = setTimeout(() => {
+        chatEndRef.current?.scrollIntoView({ behavior: 'auto' });
+      }, 50);
+      return () => clearTimeout(timer);
+    }
+  }, [activeTab]);
+
+  // Collaboration Space Handlers
+  const handleSendChatMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!chatInput.trim() || !projectId || isSubmittingRef.current['sendChat']) return;
+
+    const msgText = chatInput.trim();
+    setChatInput(''); // Clear input instantly for snappy UI response
+    
+    isSubmittingRef.current['sendChat'] = true;
+    setSendingChat(true);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: msgText }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setChatMessages((prev) => {
+          const updated = [...prev, data.message];
+          setPrevMessagesLength(updated.length); // prevent automatic scrolling effect triggering again
+          return updated;
+        });
+        // Scroll smoothly to show the message we just sent
+        setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
+      } else {
+        showToast('Failed to send message.', 'error');
+        setChatInput(msgText); // restore input text on error
+      }
+    } catch (err) {
+      showToast('Connection error.', 'error');
+      setChatInput(msgText);
+    } finally {
+      setSendingChat(false);
+      isSubmittingRef.current['sendChat'] = false;
+    }
+  };
+
+  const handleCreateCommonTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTaskTitle.trim() || !projectId || isSubmittingRef.current['createTask']) return;
+
+    isSubmittingRef.current['createTask'] = true;
+    setTaskSubmitting(true);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: newTaskTitle.trim(),
+          assignedToId: newTaskAssigneeId || null,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setCommonTasks((prev) => [data.task, ...prev]);
+        setNewTaskTitle('');
+        setNewTaskAssigneeId('');
+        showToast('Task added.', 'success');
+      } else {
+        const errData = await res.json();
+        showToast(errData.error || 'Failed to create task.', 'error');
+      }
+    } catch (err) {
+      showToast('Connection error.', 'error');
+    } finally {
+      setTaskSubmitting(false);
+      isSubmittingRef.current['createTask'] = false;
+    }
+  };
+
+  const handleToggleCommonTask = async (taskId: string, currentStatus: string) => {
+    if (!projectId || isSubmittingRef.current[`toggleTask_${taskId}`]) return;
+    const newStatus = currentStatus === 'PENDING' ? 'COMPLETED' : 'PENDING';
+    
+    // Optimistic update
+    setCommonTasks((prev) =>
+      prev.map((t) => (t.id === taskId ? { ...t, status: newStatus } : t))
+    );
+
+    isSubmittingRef.current[`toggleTask_${taskId}`] = true;
+    try {
+      const res = await fetch(`/api/projects/${projectId}/tasks/${taskId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: newStatus }),
+      });
+      if (!res.ok) {
+        // Revert on error
+        setCommonTasks((prev) =>
+          prev.map((t) => (t.id === taskId ? { ...t, status: currentStatus } : t))
+        );
+        showToast('Failed to update task status.', 'error');
+      }
+    } catch (err) {
+      setCommonTasks((prev) =>
+        prev.map((t) => (t.id === taskId ? { ...t, status: currentStatus } : t))
+      );
+      showToast('Connection error.', 'error');
+    } finally {
+      isSubmittingRef.current[`toggleTask_${taskId}`] = false;
+    }
+  };
+
+  const handleDeleteCommonTask = async (taskId: string) => {
+    if (!projectId || isSubmittingRef.current[`deleteTask_${taskId}`]) return;
+    const confirmDelete = await showConfirm('Are you sure you want to delete this shared task?', {
+      title: 'Delete Task',
+      destructive: true,
+    });
+    if (!confirmDelete) return;
+
+    isSubmittingRef.current[`deleteTask_${taskId}`] = true;
+    try {
+      const res = await fetch(`/api/projects/${projectId}/tasks/${taskId}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        setCommonTasks((prev) => prev.filter((t) => t.id !== taskId));
+        showToast('Task deleted.', 'success');
+      } else {
+        showToast('Failed to delete task.', 'error');
+      }
+    } catch (err) {
+      showToast('Connection error.', 'error');
+    } finally {
+      isSubmittingRef.current[`deleteTask_${taskId}`] = false;
+    }
+  };
+
+  const handleSaveCommonNotes = async () => {
+    if (!projectId || isSubmittingRef.current['saveNotes']) return;
+    isSubmittingRef.current['saveNotes'] = true;
+    setNotesSaving(true);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/notes`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: notesContent }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setNotesMetadata({
+          updatedBy: data.note.updatedBy?.name || 'You',
+          updatedAt: new Date(data.note.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        });
+        showToast('Notes saved successfully.', 'success');
+      } else {
+        showToast('Failed to save notes.', 'error');
+      }
+    } catch (err) {
+      showToast('Connection error.', 'error');
+    } finally {
+      setNotesSaving(false);
+      isSubmittingRef.current['saveNotes'] = false;
+    }
+  };
+
   // Handlers
   const handleInviteMember = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current['inviteMember']) return;
     setInviteError('');
     if (!inviteEmail.trim() || !projectId) return;
 
+    isSubmittingRef.current['inviteMember'] = true;
     setInviteSubmitting(true);
     try {
       const res = await fetch(`/api/projects/${projectId}/members`, {
@@ -298,14 +602,17 @@ export default function ProjectWorkspacePage({
       setInviteError('Connection error.');
     } finally {
       setInviteSubmitting(false);
+      isSubmittingRef.current['inviteMember'] = false;
     }
   };
 
   const handleCreateBranch = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current['createBranch']) return;
     setBranchError('');
     if (!newBranchName.trim() || !projectId) return;
 
+    isSubmittingRef.current['createBranch'] = true;
     setBranchSubmitting(true);
     try {
       const res = await fetch(`/api/projects/${projectId}/branches`, {
@@ -331,12 +638,16 @@ export default function ProjectWorkspacePage({
       setBranchError('Connection error.');
     } finally {
       setBranchSubmitting(false);
+      isSubmittingRef.current['createBranch'] = false;
     }
   };
 
   const handleDeleteBranch = async (branchId: string, name: string) => {
+    if (isSubmittingRef.current[`deleteBranch_${branchId}`]) return;
     const isConfirmed = await showConfirm(`Are you sure you want to delete branch '${name}'? This will permanently delete all development nodes mapped to it.`, { title: 'Delete Branch', destructive: true });
     if (!isConfirmed) return;
+
+    isSubmittingRef.current[`deleteBranch_${branchId}`] = true;
     try {
       const res = await fetch(`/api/projects/${projectId}/branches/${branchId}`, {
         method: 'DELETE',
@@ -354,11 +665,88 @@ export default function ProjectWorkspacePage({
       }
     } catch (err) {
       showToast('Connection error.', 'error');
+    } finally {
+      isSubmittingRef.current[`deleteBranch_${branchId}`] = false;
+    }
+  };
+
+  const handleEditBranch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmittingRef.current['editBranch']) return;
+    setBranchEditError('');
+    if (!editingBranchName.trim() || !projectId || !editingBranchId) return;
+
+    isSubmittingRef.current['editBranch'] = true;
+    setBranchEditSubmitting(true);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/branches/${editingBranchId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: editingBranchName,
+          parentBranchId: editingBranchParentId || null,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setShowBranchEditModal(false);
+        setEditingBranchId(null);
+        setEditingBranchName('');
+        setEditingBranchParentId('');
+        await fetchWorkspace(projectId);
+        showToast('Branch updated successfully.', 'success');
+      } else {
+        setBranchEditError(data.error || 'Failed to update branch.');
+      }
+    } catch (err) {
+      setBranchEditError('Connection error.');
+    } finally {
+      setBranchEditSubmitting(false);
+      isSubmittingRef.current['editBranch'] = false;
+    }
+  };
+
+  const handleMergeNodesSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmittingRef.current['mergeNodes']) return;
+    setMergeError('');
+    if (!mergeSourceNode || !mergeTargetNode || !projectId) return;
+
+    isSubmittingRef.current['mergeNodes'] = true;
+    setMergeSubmitting(true);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/nodes/merge`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sourceNodeId: mergeSourceNode.id,
+          targetNodeId: mergeTargetNode.id,
+          mergedTitle: mergeTitle,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setShowMergeModal(false);
+        setMergeSourceNode(null);
+        setMergeTargetNode(null);
+        setMergeTitle('');
+        setSelectedNode(null); // Clear active selected node
+        await fetchWorkspace(projectId);
+        showToast('Nodes merged successfully!', 'success');
+      } else {
+        setMergeError(data.error || 'Failed to merge nodes.');
+      }
+    } catch (err) {
+      setMergeError('Connection error.');
+    } finally {
+      setMergeSubmitting(false);
+      isSubmittingRef.current['mergeNodes'] = false;
     }
   };
 
   const openCreateNodeModal = () => {
     setNodeModalMode('create');
+    setNodeModalTab('info');
     setNodeTitle('');
     setNodeStatus('NOT_STARTED');
     setNodeBranchId(activeBranchId || '');
@@ -378,6 +766,7 @@ export default function ProjectWorkspacePage({
 
   const openEditNodeModal = (node: Node) => {
     setNodeModalMode('edit');
+    setNodeModalTab('info');
     setNodeTitle(node.title);
     setNodeStatus(node.status);
     setNodeBranchId(node.branchId);
@@ -403,6 +792,7 @@ export default function ProjectWorkspacePage({
 
   const handleSaveNode = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current['saveNode']) return;
     setNodeError('');
 
     if (!nodeTitle.trim() || !nodeBranchId || !nodeSummary.trim() || !projectId) {
@@ -417,6 +807,7 @@ export default function ProjectWorkspacePage({
           .map((c) => c.trim())
           .filter((c) => c.length > 0);
 
+    isSubmittingRef.current['saveNode'] = true;
     setNodeSubmitting(true);
     
     const payload = {
@@ -463,6 +854,7 @@ export default function ProjectWorkspacePage({
       setNodeError('Connection error.');
     } finally {
       setNodeSubmitting(false);
+      isSubmittingRef.current['saveNode'] = false;
     }
   };
 
@@ -761,6 +1153,313 @@ export default function ProjectWorkspacePage({
     );
   };
 
+  const CollaborationSpaceView = () => {
+    // Filtered tasks logic
+    const filteredTasks = commonTasks.filter((task) => {
+      if (taskFilter === 'MINE') {
+        return task.assignedToId === user?.id;
+      }
+      if (taskFilter === 'PENDING') {
+        return task.status === 'PENDING';
+      }
+      if (taskFilter === 'COMPLETED') {
+        return task.status === 'COMPLETED';
+      }
+      return true; // 'ALL'
+    });
+
+    const pendingCount = commonTasks.filter(t => t.status === 'PENDING').length;
+    const completedCount = commonTasks.filter(t => t.status === 'COMPLETED').length;
+
+    return (
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6 min-h-[500px] overflow-hidden">
+        
+        {/* Left Column: Project Chat */}
+        <div className="lg:col-span-5 flex flex-col bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden h-[calc(100vh-180px)] min-h-[450px]">
+          {/* Chat Header */}
+          <div className="px-5 py-4 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-2">
+              <div className="p-1.5 rounded-lg bg-indigo-500/10 text-indigo-600">
+                <MessageSquare className="h-4 w-4" />
+              </div>
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">Project Chat</h3>
+                <p className="text-[10px] text-slate-400 font-medium mt-0.5">Communicate with active members</p>
+              </div>
+            </div>
+            <span className="px-2 py-0.5 text-[9px] font-bold rounded bg-slate-100 text-slate-500 border border-slate-200 font-mono">
+              {chatMessages.length} msg
+            </span>
+          </div>
+
+          {/* Chat Messages Area */}
+          <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50/20">
+            {chatMessages.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center text-center text-slate-400 gap-2 p-6">
+                <p className="text-xs font-medium">No messages yet in this project.</p>
+                <p className="text-[10px] text-slate-400 max-w-[180px] leading-relaxed">
+                  Start the conversation! Type a message below.
+                </p>
+              </div>
+            ) : (
+              chatMessages.map((msg) => {
+                const isMe = msg.userId === user?.id;
+                return (
+                  <div key={msg.id} className={`flex items-start gap-2.5 ${isMe ? 'flex-row-reverse' : ''}`}>
+                    <img
+                      src={msg.user?.avatarUrl || '/default-avatar.png'}
+                      alt={msg.user?.name || 'User'}
+                      title={msg.user?.name || 'User'}
+                      className="h-7 w-7 rounded-full border border-slate-100 object-cover flex-shrink-0 mt-0.5"
+                    />
+                    <div className={`flex flex-col max-w-[75%] ${isMe ? 'items-end' : 'items-start'}`}>
+                      <span className="text-[9.5px] font-bold text-slate-400 mb-0.5 px-1">
+                        {isMe ? 'You' : msg.user?.name}
+                      </span>
+                      <div className={`p-3 rounded-2xl text-xs font-medium leading-relaxed break-words shadow-xs border ${
+                        isMe
+                          ? 'bg-indigo-600 text-white border-transparent rounded-tr-none'
+                          : 'bg-white text-slate-755 border-slate-200/60 rounded-tl-none'
+                      }`}>
+                        {msg.message}
+                      </div>
+                      <span className="text-[8.5px] text-slate-400 font-semibold mt-1 px-1">
+                        {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+            <div ref={chatEndRef} />
+          </div>
+
+          {/* Chat Input Composition */}
+          <form onSubmit={handleSendChatMessage} className="p-3.5 border-t border-slate-100 bg-white flex gap-2 shrink-0">
+            <input
+              type="text"
+              placeholder="Type message..."
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              className="flex-1 rounded-xl border border-slate-200 py-2.5 px-4 text-xs text-slate-900 bg-slate-50/50 focus:bg-white focus:border-slate-500 focus:outline-none transition-colors font-semibold"
+            />
+            <button
+              type="submit"
+              disabled={!chatInput.trim() || sendingChat}
+              className="p-2.5 bg-slate-900 hover:bg-indigo-700 text-white rounded-xl shadow-sm transition-colors cursor-pointer disabled:opacity-35 disabled:hover:bg-slate-900"
+            >
+              <Send className="h-4 w-4" />
+            </button>
+          </form>
+        </div>
+
+        {/* Right Column: Split Shared Tasks & Notes */}
+        <div className="lg:col-span-7 flex flex-col gap-6 h-[calc(100vh-180px)] min-h-[450px]">
+          
+          {/* Part A: Shared Tasks Board */}
+          <div className="flex-1 flex flex-col bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden min-h-[220px]">
+            {/* Task Board Header */}
+            <div className="px-5 py-3 border-b border-slate-100 bg-slate-50/50 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2">
+                <div className="p-1.5 rounded-lg bg-emerald-500/10 text-emerald-600">
+                  <ClipboardList className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">Shared Task Board</h3>
+                </div>
+              </div>
+
+              {/* Task filters */}
+              <div className="flex items-center gap-1.5 text-[10px] font-bold">
+                <button
+                  onClick={() => setTaskFilter('ALL')}
+                  className={`px-2 py-0.5 rounded-md border cursor-pointer ${
+                    taskFilter === 'ALL'
+                      ? 'bg-slate-900 border-slate-900 text-white'
+                      : 'bg-white border-slate-200 text-slate-500 hover:border-slate-400'
+                  }`}
+                >
+                  All ({commonTasks.length})
+                </button>
+                <button
+                  onClick={() => setTaskFilter('MINE')}
+                  className={`px-2 py-0.5 rounded-md border cursor-pointer ${
+                    taskFilter === 'MINE'
+                      ? 'bg-slate-900 border-slate-900 text-white'
+                      : 'bg-white border-slate-200 text-slate-500 hover:border-slate-400'
+                  }`}
+                >
+                  My Tasks
+                </button>
+                <button
+                  onClick={() => setTaskFilter('PENDING')}
+                  className={`px-2 py-0.5 rounded-md border cursor-pointer ${
+                    taskFilter === 'PENDING'
+                      ? 'bg-slate-900 border-slate-900 text-white'
+                      : 'bg-white border-slate-200 text-slate-500 hover:border-slate-400'
+                  }`}
+                >
+                  Pending ({pendingCount})
+                </button>
+                <button
+                  onClick={() => setTaskFilter('COMPLETED')}
+                  className={`px-2 py-0.5 rounded-md border cursor-pointer ${
+                    taskFilter === 'COMPLETED'
+                      ? 'bg-slate-900 border-slate-900 text-white'
+                      : 'bg-white border-slate-200 text-slate-500 hover:border-slate-400'
+                  }`}
+                >
+                  Done ({completedCount})
+                </button>
+              </div>
+            </div>
+
+            {/* Task Creator Form */}
+            <form onSubmit={handleCreateCommonTask} className="p-3.5 border-b border-slate-100 bg-slate-50/20 flex gap-2 shrink-0 flex-wrap sm:flex-nowrap">
+              <input
+                type="text"
+                placeholder="Add new project task..."
+                value={newTaskTitle}
+                onChange={(e) => setNewTaskTitle(e.target.value)}
+                className="flex-1 min-w-[150px] rounded-lg border border-slate-200 py-1.5 px-3 text-xs text-slate-900 bg-white focus:border-slate-800 focus:outline-none font-semibold"
+              />
+              <select
+                value={newTaskAssigneeId}
+                onChange={(e) => setNewTaskAssigneeId(e.target.value)}
+                className="rounded-lg border border-slate-200 py-1.5 px-3 text-xs text-slate-700 bg-white focus:border-slate-800 focus:outline-none max-w-[120px] font-semibold"
+              >
+                <option value="">Unassigned</option>
+                {members
+                  .filter((m) => m.status === 'ACCEPTED')
+                  .map((mem) => (
+                    <option key={mem.user.id} value={mem.user.id}>
+                      {mem.user.name}
+                    </option>
+                  ))}
+              </select>
+              <button
+                type="submit"
+                disabled={!newTaskTitle.trim() || taskSubmitting}
+                className="px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold cursor-pointer disabled:opacity-40"
+              >
+                {taskSubmitting ? 'Adding...' : 'Add Task'}
+              </button>
+            </form>
+
+            {/* Task list */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-2 bg-slate-50/10">
+              {filteredTasks.length === 0 ? (
+                <p className="text-xs text-slate-400 italic py-6 text-center font-semibold">No tasks match selected filter.</p>
+              ) : (
+                filteredTasks.map((task) => {
+                  const isDone = task.status === 'COMPLETED';
+                  return (
+                    <div
+                      key={task.id}
+                      className={`flex items-center justify-between p-3 rounded-xl border bg-white shadow-xs transition-all ${
+                        isDone ? 'border-slate-100 bg-slate-50/40 opacity-70' : 'border-slate-200/85 hover:shadow-xs'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 flex-1 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isDone}
+                          onChange={() => handleToggleCommonTask(task.id, task.status)}
+                          className="h-4 w-4 rounded text-slate-950 border-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
+                        />
+                        <div className="min-w-0">
+                          <p className={`text-xs font-bold text-slate-800 break-words ${isDone ? 'line-through text-slate-400' : ''}`}>
+                            {task.title}
+                          </p>
+                          <p className="text-[9px] text-slate-400 font-semibold mt-0.5">
+                            Created by {task.createdBy?.name} • {new Date(task.createdAt).toLocaleDateString()}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3 ml-2">
+                        {/* Assignee Badge */}
+                        {task.assignedTo ? (
+                          <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-slate-50 border border-slate-150">
+                            <img
+                              src={task.assignedTo.avatarUrl || '/default-avatar.png'}
+                              alt={task.assignedTo.name}
+                              className="h-4.5 w-4.5 rounded-full object-cover border border-slate-200"
+                            />
+                            <span className="text-[9.5px] font-bold text-slate-500 truncate max-w-[80px]">
+                              {task.assignedTo.name}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-[9px] font-bold text-slate-400 bg-slate-50 border border-dashed border-slate-250 rounded-lg px-2 py-0.5">
+                            Unassigned
+                          </span>
+                        )}
+
+                        {/* Delete trigger */}
+                        <button
+                          onClick={() => handleDeleteCommonTask(task.id)}
+                          className="p-1 rounded text-slate-400 hover:text-red-650 hover:bg-slate-50 transition-colors cursor-pointer"
+                          title="Delete Task"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Part B: Shared Notes Editor */}
+          <div className="flex-1 flex flex-col bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden min-h-[200px]">
+            {/* Notes Header */}
+            <div className="px-5 py-3 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2">
+                <div className="p-1.5 rounded-lg bg-indigo-500/10 text-indigo-600">
+                  <FileText className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">Shared Workspace Notes</h3>
+                </div>
+              </div>
+              <button
+                onClick={handleSaveCommonNotes}
+                disabled={notesSaving}
+                className="px-3.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[10px] font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {notesSaving ? 'Saving...' : 'Save Note'}
+              </button>
+            </div>
+
+            {/* Note text area */}
+            <textarea
+              className="flex-1 p-4 text-xs font-semibold text-slate-700 bg-white focus:outline-none resize-none leading-relaxed placeholder-slate-400"
+              placeholder="Keep collaborative notes, links, task specifications, project requirements or other instructions here. Everyone in this project can view and edit these in real-time."
+              value={notesContent}
+              onChange={(e) => setNotesContent(e.target.value)}
+            />
+
+            {/* Note status footer */}
+            <div className="px-4 py-2 border-t border-slate-100 bg-slate-50/40 flex items-center justify-between text-[9px] text-slate-400 font-semibold shrink-0">
+              <span>{notesContent ? `${notesContent.split(/\s+/).filter(Boolean).length} words` : 'Empty note'}</span>
+              {notesMetadata ? (
+                <span>
+                  Last saved by <span className="font-bold text-slate-600">{notesMetadata.updatedBy}</span> at {notesMetadata.updatedAt}
+                </span>
+              ) : (
+                <span>No save history</span>
+              )}
+            </div>
+          </div>
+
+        </div>
+
+      </div>
+    );
+  };
+
   if (loading || !user || pageLoading) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-slate-50">
@@ -1021,18 +1720,29 @@ export default function ProjectWorkspacePage({
         <main className="flex-1 flex flex-col p-6 gap-6 bg-slate-50 overflow-hidden">
           
           {/* Tab Selector */}
-          {project?.githubRepository && (
-            <div className="flex border-b border-slate-200 -mx-6 -mt-6 px-6 bg-white shrink-0">
-              <button
-                onClick={() => setActiveTab('canvas')}
-                className={`py-3 px-4 text-xs font-bold border-b-2 transition-colors cursor-pointer ${
-                  activeTab === 'canvas'
-                    ? 'border-slate-900 text-slate-950'
-                    : 'border-transparent text-slate-400 hover:text-slate-700'
-                }`}
-              >
-                Workspace Canvas
-              </button>
+          {/* Tab Selector */}
+          <div className="flex border-b border-slate-200 -mx-6 -mt-6 px-6 bg-white shrink-0">
+            <button
+              onClick={() => setActiveTab('canvas')}
+              className={`py-3 px-4 text-xs font-bold border-b-2 transition-colors cursor-pointer ${
+                activeTab === 'canvas'
+                  ? 'border-slate-900 text-slate-950'
+                  : 'border-transparent text-slate-400 hover:text-slate-700'
+              }`}
+            >
+              Workspace Canvas
+            </button>
+            <button
+              onClick={() => setActiveTab('collaboration')}
+              className={`py-3 px-4 text-xs font-bold border-b-2 transition-colors cursor-pointer ${
+                activeTab === 'collaboration'
+                  ? 'border-slate-900 text-slate-950'
+                  : 'border-transparent text-slate-400 hover:text-slate-700'
+              }`}
+            >
+              Collaboration Space
+            </button>
+            {project?.githubRepository && (
               <button
                 onClick={() => setActiveTab('analysis')}
                 className={`py-3 px-4 text-xs font-bold border-b-2 transition-colors cursor-pointer ${
@@ -1043,8 +1753,8 @@ export default function ProjectWorkspacePage({
               >
                 Repository Analysis
               </button>
-            </div>
-          )}
+            )}
+          </div>
 
           {activeTab === 'canvas' ? (
             <>
@@ -1059,6 +1769,13 @@ export default function ProjectWorkspacePage({
                 onCreateBranchClick={() => setShowBranchModal(true)}
                 isGithubLinked={!!project?.githubRepository}
                 onDeleteBranch={handleDeleteBranch}
+                onEditBranch={(branch) => {
+                  setEditingBranchId(branch.id);
+                  setEditingBranchName(branch.name);
+                  setEditingBranchParentId(branch.parentBranchId || '');
+                  setBranchEditError('');
+                  setShowBranchEditModal(true);
+                }}
               />
 
               {/* Bottom Half: Branch Detail Graph */}
@@ -1069,10 +1786,24 @@ export default function ProjectWorkspacePage({
                 onSelectNode={(node) => setSelectedNode(node)}
                 onCreateNodeClick={openCreateNodeModal}
                 branchName={activeBranch ? activeBranch.name : 'Unknown'}
+                projectId={projectId || ''}
+                onMergeNodes={(sourceId, targetId) => {
+                  const source = nodes.find(n => n.id === sourceId);
+                  const target = nodes.find(n => n.id === targetId);
+                  if (source && target) {
+                    setMergeSourceNode(source);
+                    setMergeTargetNode(target);
+                    setMergeTitle(`Merged: ${source.title} & ${target.title}`);
+                    setMergeError('');
+                    setShowMergeModal(true);
+                  }
+                }}
               />
             </>
+          ) : activeTab === 'collaboration' ? (
+            CollaborationSpaceView()
           ) : (
-            <RepositoryAnalysisView />
+            RepositoryAnalysisView()
           )}
 
         </main>
@@ -1234,6 +1965,88 @@ export default function ProjectWorkspacePage({
         </div>
       )}
 
+      {/* Modal 2.5: Edit Branch Modal */}
+      {showBranchEditModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
+          <div className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 shadow-xl p-5 space-y-5 animate-in fade-in zoom-in-95 duration-155">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wide">Edit Branch</h2>
+              <button 
+                onClick={() => {
+                  setShowBranchEditModal(false);
+                  setBranchEditError('');
+                }}
+                className="text-slate-400 hover:text-slate-600 text-xs font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleEditBranch} className="space-y-4">
+              {branchEditError && (
+                <div className="rounded-lg bg-red-50 p-3 text-[10px] text-red-600 border border-red-100 font-semibold">
+                  {branchEditError}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Branch Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. feature/auth-refactor"
+                  value={editingBranchName}
+                  onChange={(e) => setEditingBranchName(e.target.value)}
+                  className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-900 focus:border-slate-800 focus:outline-none transition-colors"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Parent Branch
+                </label>
+                <select
+                  value={editingBranchParentId}
+                  onChange={(e) => setEditingBranchParentId(e.target.value)}
+                  className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-700 bg-white focus:border-slate-800 focus:outline-none transition-colors"
+                >
+                  <option value="">No parent (Root Branch)</option>
+                  {branches
+                    .filter((b) => b.id !== editingBranchId) // Exclude current branch
+                    .map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBranchEditModal(false);
+                    setBranchEditError('');
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 hover:text-slate-950 text-xs font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={branchEditSubmitting}
+                  className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold shadow disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {branchEditSubmitting ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Modal 3: Create / Edit Node Modal */}
       {showNodeModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm overflow-y-auto">
@@ -1260,341 +2073,378 @@ export default function ProjectWorkspacePage({
                 </div>
               )}
 
-              {/* Title & Status Row */}
-              <div className="grid grid-cols-3 gap-4">
-                <div className="col-span-2 space-y-1.5">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Title</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Login API Integration"
-                    value={nodeTitle}
-                    onChange={(e) => setNodeTitle(e.target.value)}
-                    className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-900 focus:border-slate-800 focus:outline-none transition-colors"
-                  />
-                </div>
-                
-                <div className="col-span-1 space-y-1.5">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Status</label>
-                  <select
-                    value={nodeStatus}
-                    onChange={(e) => setNodeStatus(e.target.value as Node['status'])}
-                    className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-700 bg-white focus:border-slate-800 focus:outline-none transition-colors"
+              {/* Tab Selector */}
+              <div className="flex border-b border-slate-100 pb-0.5 mb-2 shrink-0">
+                {(['info', 'commits', 'tasks'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setNodeModalTab(tab)}
+                    className={`py-2 px-3 text-xs font-bold border-b-2 transition-colors cursor-pointer capitalize ${
+                      nodeModalTab === tab
+                        ? 'border-slate-900 text-slate-950 font-extrabold'
+                        : 'border-transparent text-slate-400 hover:text-slate-700'
+                    }`}
                   >
-                    <option value="NOT_STARTED">Not Started</option>
-                    <option value="IN_PROGRESS">In Progress</option>
-                    <option value="COMPLETED">Completed</option>
-                  </select>
-                </div>
+                    {tab === 'info' ? '📝 Info' : tab === 'commits' ? '🔗 Synced Commits' : '📋 Tasks & Connections'}
+                  </button>
+                ))}
               </div>
 
-              {/* Branch Selection */}
-              <div className="space-y-1.5">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Branch</label>
-                <select
-                  value={nodeBranchId}
-                  onChange={(e) => setNodeBranchId(e.target.value)}
-                  className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-700 bg-white focus:border-slate-800 focus:outline-none transition-colors"
-                >
-                  <option value="" disabled>Select Branch...</option>
-                  {branches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Related Commits Selector */}
-              {project?.githubRepository ? (
-                <div className="space-y-3 p-3.5 border border-slate-200 rounded-xl bg-slate-50/50">
-                  <div className="flex items-center gap-1.5 text-slate-800">
-                    <Github className="h-4 w-4 text-slate-700" />
-                    <span className="text-[10px] font-bold uppercase tracking-wider">GitHub Commits Selector</span>
-                  </div>
-
-                  {/* Selected Commits Badges */}
-                  {selectedCommits.length > 0 && (
-                    <div className="space-y-1.5">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Attached Commits</span>
-                      <div className="flex flex-wrap gap-1.5 p-2 border border-slate-100 rounded-lg bg-white">
-                        {selectedCommits.map((sha) => (
-                          <div key={sha} className="flex items-center gap-1 px-2 py-0.5 bg-slate-50 border border-slate-200 rounded-md text-[10px] font-mono font-semibold text-slate-600">
-                            <span>{sha.slice(0, 7)}</span>
-                            <button
-                              type="button"
-                              onClick={() => setSelectedCommits(selectedCommits.filter((s) => s !== sha))}
-                              className="text-red-400 hover:text-red-600 font-bold ml-1 text-xs cursor-pointer"
-                            >
-                              ✕
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Search Commits Input */}
-                  <div className="space-y-1.5 relative">
-                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Search and Attach Commits</label>
-                    <input
-                      type="text"
-                      placeholder="Search synced commits by message, author, or SHA..."
-                      value={commitSearchQuery}
-                      onChange={(e) => setCommitSearchQuery(e.target.value)}
-                      className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-900 focus:border-slate-800 focus:outline-none bg-white transition-colors"
-                    />
-                    {commitSearchQuery.trim() !== '' && (
-                      <div className="absolute left-0 right-0 mt-1.5 z-30 max-h-48 overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-lg p-2 space-y-1">
-                        {commitsLoading ? (
-                          <p className="text-[10px] text-slate-400 italic p-2 text-center">Searching commits...</p>
-                        ) : searchedCommits.length === 0 ? (
-                          <p className="text-[10px] text-slate-400 italic p-2 text-center">No commits found.</p>
-                        ) : (
-                          searchedCommits.map((commit) => {
-                            const isSelected = selectedCommits.includes(commit.sha);
-                            return (
-                              <button
-                                key={commit.sha}
-                                type="button"
-                                onClick={() => {
-                                  if (isSelected) {
-                                    setSelectedCommits(selectedCommits.filter((s) => s !== commit.sha));
-                                  } else {
-                                    setSelectedCommits([...selectedCommits, commit.sha]);
-                                  }
-                                  setCommitSearchQuery('');
-                                }}
-                                className="w-full text-left p-1.5 rounded-md hover:bg-slate-50 flex items-center justify-between text-[11px] font-medium"
-                              >
-                                <div className="truncate pr-2">
-                                  <span className="font-mono font-bold text-slate-700 bg-slate-100 rounded px-1 py-0.5 text-[10px] mr-1.5">{commit.sha.slice(0, 7)}</span>
-                                  <span className="text-slate-800 font-semibold">{commit.message}</span>
-                                  <span className="text-[9.5px] text-slate-400 font-medium block mt-0.5">by {commit.author} • {new Date(commit.timestamp).toLocaleDateString()}</span>
-                                </div>
-                                {isSelected && <Check className="h-3.5 w-3.5 text-green-600 flex-shrink-0" />}
-                              </button>
-                            );
-                          })
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Manual Commit Input */}
-                  <div className="flex gap-2 items-end">
-                    <div className="flex-1 space-y-1.5">
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Or attach by commit hash manually
-                      </label>
+              {/* Tab 1: Info */}
+              {nodeModalTab === 'info' && (
+                <div className="space-y-4">
+                  {/* Title & Status Row */}
+                  <div className="grid grid-cols-3 gap-4">
+                    <div className="col-span-2 space-y-1.5">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Title</label>
                       <input
                         type="text"
-                        placeholder="e.g. f23a9b1"
-                        value={manualCommitHash}
-                        onChange={(e) => setManualCommitHash(e.target.value)}
-                        className="block w-full rounded-lg border border-slate-200 py-1.5 px-3 text-xs text-slate-900 focus:border-slate-800 focus:outline-none bg-white transition-colors font-mono"
+                        required
+                        placeholder="e.g. Login API Integration"
+                        value={nodeTitle}
+                        onChange={(e) => setNodeTitle(e.target.value)}
+                        className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-900 focus:border-slate-800 focus:outline-none transition-colors"
                       />
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const hash = manualCommitHash.trim();
-                        if (hash && !selectedCommits.includes(hash)) {
-                          setSelectedCommits([...selectedCommits, hash]);
-                          setManualCommitHash('');
-                        }
-                      }}
-                      className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold cursor-pointer h-[34px]"
-                    >
-                      Attach
-                    </button>
+                    
+                    <div className="col-span-1 space-y-1.5">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Status</label>
+                      <select
+                        value={nodeStatus}
+                        onChange={(e) => setNodeStatus(e.target.value as Node['status'])}
+                        className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-700 bg-white focus:border-slate-800 focus:outline-none transition-colors"
+                      >
+                        <option value="NOT_STARTED">Not Started</option>
+                        <option value="IN_PROGRESS">In Progress</option>
+                        <option value="COMPLETED">Completed</option>
+                      </select>
+                    </div>
                   </div>
-                </div>
-              ) : (
-                <div className="space-y-3 p-3.5 border border-slate-200 rounded-xl bg-slate-50/50">
-                  <div className="flex items-center gap-1.5 text-slate-500">
-                    <Github className="h-4 w-4" />
-                    <span className="text-[10px] font-bold uppercase tracking-wider">GitHub integration not active</span>
-                  </div>
-                  <p className="text-[10px] text-slate-400 leading-normal font-semibold">
-                    Link a repository in Project Settings to search and select synced commits.
-                  </p>
+
+                  {/* Branch Selection */}
                   <div className="space-y-1.5">
-                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Related Commits (comma separated hashes, optional)
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. 5d8fa23, b8a34d2"
-                      value={nodeCommitsInput}
-                      onChange={(e) => setNodeCommitsInput(e.target.value)}
-                      className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-900 focus:border-slate-800 focus:outline-none bg-white transition-colors font-mono"
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Branch</label>
+                    <select
+                      value={nodeBranchId}
+                      onChange={(e) => setNodeBranchId(e.target.value)}
+                      className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-700 bg-white focus:border-slate-800 focus:outline-none transition-colors"
+                    >
+                      <option value="" disabled>Select Branch...</option>
+                      {branches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Summary */}
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Summary</label>
+                    <textarea
+                      required
+                      rows={3}
+                      placeholder="Explain what has been built or updated..."
+                      value={nodeSummary}
+                      onChange={(e) => setNodeSummary(e.target.value)}
+                      className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-900 focus:border-slate-800 focus:outline-none transition-colors resize-none font-semibold"
                     />
+                  </div>
+
+                  {/* Notes & Next Steps */}
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Notes (Optional)</label>
+                      <textarea
+                        rows={3}
+                        placeholder="Additional context, links, details..."
+                        value={nodeNotes}
+                        onChange={(e) => setNodeNotes(e.target.value)}
+                        className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-900 focus:border-slate-800 focus:outline-none transition-colors resize-none font-semibold"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Next Steps (Optional)</label>
+                      <textarea
+                        rows={3}
+                        placeholder="What should be worked on next..."
+                        value={nodeNextSteps}
+                        onChange={(e) => setNodeNextSteps(e.target.value)}
+                        className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-900 focus:border-slate-800 focus:outline-none transition-colors resize-none font-semibold"
+                      />
+                    </div>
                   </div>
                 </div>
               )}
 
-              {/* Summary */}
-              <div className="space-y-1.5">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Summary</label>
-                <textarea
-                  required
-                  rows={2}
-                  placeholder="Explain what has been built or updated..."
-                  value={nodeSummary}
-                  onChange={(e) => setNodeSummary(e.target.value)}
-                  className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-900 focus:border-slate-800 focus:outline-none transition-colors resize-none"
-                />
-              </div>
+              {/* Tab 2: Commits */}
+              {nodeModalTab === 'commits' && (
+                <div className="space-y-4 animate-in fade-in duration-100">
+                  {project?.githubRepository ? (
+                    <div className="space-y-3 p-3.5 border border-slate-200 rounded-xl bg-slate-50/50">
+                      <div className="flex items-center gap-1.5 text-slate-800">
+                        <Github className="h-4 w-4 text-slate-700" />
+                        <span className="text-[10px] font-bold uppercase tracking-wider">GitHub Commits Selector</span>
+                      </div>
 
-              {/* Task list builders */}
-              <div className="grid grid-cols-2 gap-4">
-                {/* Completed tasks builder */}
-                <div className="space-y-2 border border-slate-100 p-3 rounded-lg bg-slate-50/50">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Completed Work</label>
-                  
-                  <div className="flex gap-1">
-                    <input
-                      type="text"
-                      placeholder="Add completed task..."
-                      value={tempCompTask}
-                      onChange={(e) => setTempCompTask(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          addCompletedTask();
-                        }
-                      }}
-                      className="flex-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] bg-white text-slate-900 focus:border-slate-800 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={addCompletedTask}
-                      className="px-2 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[10px] font-bold cursor-pointer"
-                    >
-                      +
-                    </button>
-                  </div>
+                      {/* Selected Commits Counter */}
+                      {selectedCommits.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 p-2.5 border border-slate-100 rounded-lg bg-white">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 w-full mb-0.5">Attached Commits ({selectedCommits.length})</span>
+                          {selectedCommits.map((sha) => (
+                            <div key={sha} className="flex items-center gap-1 px-2 py-0.5 bg-slate-50 border border-slate-200 rounded-md text-[10px] font-mono font-semibold text-slate-650">
+                              <span>{sha.slice(0, 7)}</span>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedCommits(selectedCommits.filter((s) => s !== sha))}
+                                className="text-red-400 hover:text-red-650 font-bold ml-1 text-xs cursor-pointer"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
 
-                  <ul className="space-y-1 max-h-[80px] overflow-y-auto text-[10px]">
-                    {nodeCompletedTasks.map((t, idx) => (
-                      <li key={idx} className="flex items-center justify-between p-1 bg-white border border-slate-100 rounded text-slate-700 font-semibold">
-                        <span className="truncate flex-1 pr-1">{t}</span>
-                        <button
-                          type="button"
-                          onClick={() => setNodeCompletedTasks(nodeCompletedTasks.filter((item) => item !== t))}
-                          className="text-red-500 hover:text-red-700"
-                        >
-                          ✕
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
+                      {/* Commits Filter & List */}
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Search & Filter Commits</label>
+                        <input
+                          type="text"
+                          placeholder="Filter synced commits by message, author, or SHA..."
+                          value={commitSearchQuery}
+                          onChange={(e) => setCommitSearchQuery(e.target.value)}
+                          className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-900 focus:border-slate-800 focus:outline-none bg-white transition-colors"
+                        />
+                        
+                        <div className="max-h-[160px] overflow-y-auto bg-white border border-slate-200 rounded-xl p-2 space-y-1">
+                          {commitsLoading ? (
+                            <p className="text-[10px] text-slate-400 italic p-3 text-center animate-pulse">Loading commits...</p>
+                          ) : searchedCommits.length === 0 ? (
+                            <p className="text-[10px] text-slate-400 italic p-3 text-center">No commits synced or match filter.</p>
+                          ) : (
+                            searchedCommits.map((commit) => {
+                              const isSelected = selectedCommits.includes(commit.sha);
+                              return (
+                                <button
+                                  key={commit.sha}
+                                  type="button"
+                                  onClick={() => {
+                                    if (isSelected) {
+                                      setSelectedCommits(selectedCommits.filter((s) => s !== commit.sha));
+                                    } else {
+                                      setSelectedCommits([...selectedCommits, commit.sha]);
+                                    }
+                                  }}
+                                  className={`w-full text-left p-2 rounded-lg flex items-center justify-between text-[11px] border transition-all ${
+                                    isSelected 
+                                      ? 'bg-indigo-50/50 border-indigo-100 text-indigo-950 font-bold' 
+                                      : 'bg-white border-transparent hover:bg-slate-50/60 text-slate-755 hover:border-slate-100'
+                                  }`}
+                                >
+                                  <div className="truncate pr-2">
+                                    <span className="font-mono font-bold text-slate-700 bg-slate-100 rounded px-1.5 py-0.5 text-[9px] mr-1.5">{commit.sha.slice(0, 7)}</span>
+                                    <span className="truncate">{commit.message}</span>
+                                    <span className="text-[9.5px] text-slate-400 font-medium block mt-0.5">by {commit.author} • {new Date(commit.timestamp).toLocaleDateString()}</span>
+                                  </div>
+                                  <input 
+                                    type="checkbox" 
+                                    checked={isSelected}
+                                    onChange={() => {}} // Handled by button click
+                                    className="h-3.5 w-3.5 rounded text-slate-900 border-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
+                                  />
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
 
-                {/* Pending tasks builder */}
-                <div className="space-y-2 border border-slate-100 p-3 rounded-lg bg-slate-50/50">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Pending Work</label>
-                  
-                  <div className="flex gap-1">
-                    <input
-                      type="text"
-                      placeholder="Add pending task..."
-                      value={tempPendTask}
-                      onChange={(e) => setTempPendTask(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          addPendingTask();
-                        }
-                      }}
-                      className="flex-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] bg-white text-slate-900 focus:border-slate-800 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={addPendingTask}
-                      className="px-2 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[10px] font-bold cursor-pointer"
-                    >
-                      +
-                    </button>
-                  </div>
-
-                  <ul className="space-y-1 max-h-[80px] overflow-y-auto text-[10px]">
-                    {nodePendingTasks.map((t, idx) => (
-                      <li key={idx} className="flex items-center justify-between p-1 bg-white border border-slate-100 rounded text-slate-700 font-semibold">
-                        <span className="truncate flex-1 pr-1">{t}</span>
-                        <button
-                          type="button"
-                          onClick={() => setNodePendingTasks(nodePendingTasks.filter((item) => item !== t))}
-                          className="text-red-500 hover:text-red-700"
-                        >
-                          ✕
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              </div>
-
-              {/* Node Relationships: Parent Links selector */}
-              <div className="space-y-1.5">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  Prerequisites / Connected From (Parent Node Linkage)
-                </label>
-                <div className="border border-slate-200 rounded-lg p-2 max-h-[80px] overflow-y-auto space-y-1 bg-white">
-                  {nodes
-                    .filter((nd) => nd.id !== selectedNode?.id) // Prevent self linkages
-                    .map((nd) => {
-                      const isChecked = nodeParentLinks.includes(nd.id);
-                      return (
-                        <label key={nd.id} className="flex items-center gap-2 cursor-pointer text-[10.5px]">
+                      {/* Manual Commit Input */}
+                      <div className="flex gap-2 items-end border-t border-slate-100 pt-3 mt-1">
+                        <div className="flex-1 space-y-1.5">
+                          <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            Or attach by commit hash manually
+                          </label>
                           <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => {
-                              if (isChecked) {
-                                setNodeParentLinks(nodeParentLinks.filter((id) => id !== nd.id));
-                              } else {
-                                setNodeParentLinks([...nodeParentLinks, nd.id]);
-                              }
-                            }}
-                            className="rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                            type="text"
+                            placeholder="e.g. f23a9b1"
+                            value={manualCommitHash}
+                            onChange={(e) => setManualCommitHash(e.target.value)}
+                            className="block w-full rounded-lg border border-slate-200 py-1.5 px-3 text-xs text-slate-900 focus:border-slate-800 focus:outline-none bg-white transition-colors font-mono"
                           />
-                          <span className="truncate font-semibold text-slate-700">{nd.title}</span>
-                          <span className="text-[9px] text-slate-400 font-mono">({branches.find((b) => b.id === nd.branchId)?.name})</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const hash = manualCommitHash.trim();
+                            if (hash && !selectedCommits.includes(hash)) {
+                              setSelectedCommits([...selectedCommits, hash]);
+                              setManualCommitHash('');
+                            }
+                          }}
+                          className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold cursor-pointer h-[34px]"
+                        >
+                          Attach
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3 p-3.5 border border-slate-200 rounded-xl bg-slate-50/50">
+                      <div className="flex items-center gap-1.5 text-slate-500">
+                        <Github className="h-4 w-4" />
+                        <span className="text-[10px] font-bold uppercase tracking-wider">GitHub integration not active</span>
+                      </div>
+                      <p className="text-[10px] text-slate-400 leading-normal font-semibold">
+                        Link a repository in Project Settings to search and select synced commits.
+                      </p>
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Related Commits (comma separated hashes, optional)
                         </label>
-                      );
-                    })}
-                  {nodes.filter((nd) => nd.id !== selectedNode?.id).length === 0 && (
-                    <p className="text-[10px] text-slate-400 italic font-semibold">No nodes available to link.</p>
+                        <input
+                          type="text"
+                          placeholder="e.g. 5d8fa23, b8a34d2"
+                          value={nodeCommitsInput}
+                          onChange={(e) => setNodeCommitsInput(e.target.value)}
+                          className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-900 focus:border-slate-800 focus:outline-none bg-white transition-colors font-mono"
+                        />
+                      </div>
+                    </div>
                   )}
                 </div>
-              </div>
+              )}
 
-              {/* Notes & Next Steps */}
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Notes (Optional)</label>
-                  <textarea
-                    rows={2}
-                    placeholder="Additional context, links, details..."
-                    value={nodeNotes}
-                    onChange={(e) => setNodeNotes(e.target.value)}
-                    className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-900 focus:border-slate-800 focus:outline-none transition-colors resize-none font-semibold"
-                  />
-                </div>
+              {/* Tab 3: Tasks & Connections */}
+              {nodeModalTab === 'tasks' && (
+                <div className="space-y-4 animate-in fade-in duration-100">
+                  {/* Task list builders */}
+                  <div className="grid grid-cols-2 gap-4">
+                    {/* Completed tasks builder */}
+                    <div className="space-y-2 border border-slate-100 p-3 rounded-lg bg-slate-50/50">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Completed Work</label>
+                      
+                      <div className="flex gap-1">
+                        <input
+                          type="text"
+                          placeholder="Add completed task..."
+                          value={tempCompTask}
+                          onChange={(e) => setTempCompTask(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              addCompletedTask();
+                            }
+                          }}
+                          className="flex-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] bg-white text-slate-900 focus:border-slate-800 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={addCompletedTask}
+                          className="px-2 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[10px] font-bold cursor-pointer"
+                        >
+                          +
+                        </button>
+                      </div>
 
-                <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Next Steps (Optional)</label>
-                  <textarea
-                    rows={2}
-                    placeholder="What should be worked on next..."
-                    value={nodeNextSteps}
-                    onChange={(e) => setNodeNextSteps(e.target.value)}
-                    className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-900 focus:border-slate-800 focus:outline-none transition-colors resize-none font-semibold"
-                  />
+                      <ul className="space-y-1 max-h-[80px] overflow-y-auto text-[10px]">
+                        {nodeCompletedTasks.map((t, idx) => (
+                          <li key={idx} className="flex items-center justify-between p-1 bg-white border border-slate-100 rounded text-slate-700 font-semibold">
+                            <span className="truncate flex-1 pr-1">{t}</span>
+                            <button
+                              type="button"
+                              onClick={() => setNodeCompletedTasks(nodeCompletedTasks.filter((item) => item !== t))}
+                              className="text-red-500 hover:text-red-700"
+                            >
+                              ✕
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    {/* Pending tasks builder */}
+                    <div className="space-y-2 border border-slate-100 p-3 rounded-lg bg-slate-50/50">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Pending Work</label>
+                      
+                      <div className="flex gap-1">
+                        <input
+                          type="text"
+                          placeholder="Add pending task..."
+                          value={tempPendTask}
+                          onChange={(e) => setTempPendTask(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              addPendingTask();
+                            }
+                          }}
+                          className="flex-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] bg-white text-slate-900 focus:border-slate-800 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={addPendingTask}
+                          className="px-2 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[10px] font-bold cursor-pointer"
+                        >
+                          +
+                        </button>
+                      </div>
+
+                      <ul className="space-y-1 max-h-[80px] overflow-y-auto text-[10px]">
+                        {nodePendingTasks.map((t, idx) => (
+                          <li key={idx} className="flex items-center justify-between p-1 bg-white border border-slate-100 rounded text-slate-700 font-semibold">
+                            <span className="truncate flex-1 pr-1">{t}</span>
+                            <button
+                              type="button"
+                              onClick={() => setNodePendingTasks(nodePendingTasks.filter((item) => item !== t))}
+                              className="text-red-500 hover:text-red-700"
+                            >
+                              ✕
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+
+                  {/* Node Relationships: Parent Links selector */}
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Prerequisites / Connected From (Parent Node Linkage)
+                    </label>
+                    <div className="border border-slate-200 rounded-lg p-2 max-h-[100px] overflow-y-auto space-y-1 bg-white">
+                      {nodes
+                        .filter((nd) => nd.id !== selectedNode?.id) // Prevent self linkages
+                        .map((nd) => {
+                          const isChecked = nodeParentLinks.includes(nd.id);
+                          return (
+                            <label key={nd.id} className="flex items-center gap-2 cursor-pointer text-[10.5px]">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => {
+                                  if (isChecked) {
+                                    setNodeParentLinks(nodeParentLinks.filter((id) => id !== nd.id));
+                                  } else {
+                                    setNodeParentLinks([...nodeParentLinks, nd.id]);
+                                  }
+                                }}
+                                className="rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                              />
+                              <span className="truncate font-semibold text-slate-700">{nd.title}</span>
+                              <span className="text-[9px] text-slate-450 font-mono">({branches.find((b) => b.id === nd.branchId)?.name})</span>
+                            </label>
+                          );
+                        })}
+                      {nodes.filter((nd) => nd.id !== selectedNode?.id).length === 0 && (
+                        <p className="text-[10px] text-slate-400 italic font-semibold">No nodes available to link.</p>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Form Actions */}
               <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
@@ -1614,6 +2464,79 @@ export default function ProjectWorkspacePage({
                   className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold shadow disabled:opacity-50 transition-colors cursor-pointer"
                 >
                   {nodeSubmitting ? 'Saving...' : 'Save Node'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal 4: Merge Nodes Confirmation Modal */}
+      {showMergeModal && mergeSourceNode && mergeTargetNode && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-6 space-y-5 animate-in fade-in zoom-in-95 duration-155 text-xs text-slate-700">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
+                <span>🤝 Merge Development Nodes</span>
+              </h2>
+              <button 
+                onClick={() => {
+                  setShowMergeModal(false);
+                  setMergeError('');
+                }}
+                className="text-slate-400 hover:text-slate-600 text-xs font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleMergeNodesSubmit} className="space-y-4">
+              {mergeError && (
+                <div className="rounded-lg bg-red-50 p-3 text-[10px] text-red-600 border border-red-100 font-semibold">
+                  {mergeError}
+                </div>
+              )}
+
+              <div className="p-3 border border-indigo-100 bg-indigo-50/30 rounded-xl space-y-2">
+                <p className="font-semibold text-slate-800 leading-normal">
+                  You are merging <span className="font-bold text-indigo-700">"{mergeSourceNode.title}"</span> into <span className="font-bold text-indigo-700">"{mergeTargetNode.title}"</span>.
+                </p>
+                <p className="text-[10px] text-slate-500 leading-relaxed">
+                  This action will combine all task checklists, attached commits, and descriptive notes from both nodes. Any parents and children linked to "{mergeSourceNode.title}" will automatically redirect to the merged node. Afterwards, "{mergeSourceNode.title}" will be permanently deleted.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  New Merged Node Title
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Combined Login Feature Integration"
+                  value={mergeTitle}
+                  onChange={(e) => setMergeTitle(e.target.value)}
+                  className="block w-full rounded-lg border border-slate-200 py-2 px-3 text-xs text-slate-900 focus:border-slate-800 focus:outline-none transition-colors font-bold"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMergeModal(false);
+                    setMergeError('');
+                  }}
+                  className="px-4 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 hover:text-slate-950 text-xs font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={mergeSubmitting}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {mergeSubmitting ? 'Merging Nodes...' : 'Confirm Merge'}
                 </button>
               </div>
             </form>

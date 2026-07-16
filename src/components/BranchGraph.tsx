@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { GitBranch, Plus, Trash2 } from 'lucide-react';
+import { GitBranch, Plus, Trash2, Pencil } from 'lucide-react';
 
 interface Branch {
   id: string;
@@ -16,6 +16,7 @@ interface BranchGraphProps {
   onCreateBranchClick: () => void;
   isGithubLinked?: boolean;
   onDeleteBranch?: (branchId: string, branchName: string) => void;
+  onEditBranch?: (branch: Branch) => void;
 }
 
 interface TreeItem extends Branch {
@@ -31,6 +32,7 @@ export default function BranchGraph({
   onCreateBranchClick,
   isGithubLinked = false,
   onDeleteBranch,
+  onEditBranch,
 }: BranchGraphProps) {
   
   // 1. Build a helper tree from branches
@@ -210,21 +212,35 @@ export default function BranchGraph({
               >
                 <GitBranch className={`h-4 w-4 ${node.active ? 'text-white' : 'text-slate-400'}`} />
                 <span className="truncate flex-1 text-left">{node.name}</span>
-                {node.name !== 'main' && onDeleteBranch && (
-                  <span
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteBranch(node.id, node.name);
-                    }}
-                    className={`p-1 rounded transition-colors ${
-                      node.active 
-                        ? 'hover:bg-slate-800 text-slate-400 hover:text-red-400' 
-                        : 'hover:bg-slate-100 text-slate-400 hover:text-red-600'
-                    }`}
-                    title={`Delete branch ${node.name}`}
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </span>
+                {node.name !== 'main' && (
+                  <div className="flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
+                    {onEditBranch && (
+                      <span
+                        onClick={() => onEditBranch(branches.find(b => b.id === node.id)!)}
+                        className={`p-1 rounded transition-colors ${
+                          node.active 
+                            ? 'hover:bg-slate-800 text-slate-350 hover:text-indigo-400' 
+                            : 'hover:bg-slate-100 text-slate-400 hover:text-indigo-600'
+                        }`}
+                        title={`Edit branch ${node.name}`}
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </span>
+                    )}
+                    {onDeleteBranch && (
+                      <span
+                        onClick={() => onDeleteBranch(node.id, node.name)}
+                        className={`p-1 rounded transition-colors ${
+                          node.active 
+                            ? 'hover:bg-slate-800 text-slate-350 hover:text-red-400' 
+                            : 'hover:bg-slate-100 text-slate-400 hover:text-red-600'
+                        }`}
+                        title={`Delete branch ${node.name}`}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </span>
+                    )}
+                  </div>
                 )}
               </button>
             ))}

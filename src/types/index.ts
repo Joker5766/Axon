@@ -8,6 +8,7 @@ export interface User {
 export interface ProjectMember {
   id: string;
   role: string;
+  status: string;
   invitedAt: string;
   user: {
     id: string;

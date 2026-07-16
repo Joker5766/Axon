@@ -13,7 +13,7 @@ export async function POST(
     }
 
     const { id: projectId } = await params;
-    const { sourceNodeId, targetNodeId } = await request.json();
+    const { sourceNodeId, targetNodeId, mergedTitle } = await request.json();
 
     if (!sourceNodeId || !targetNodeId) {
       return NextResponse.json(
@@ -89,6 +89,7 @@ export async function POST(
       const nd = await tx.node.update({
         where: { id: targetNodeId },
         data: {
+          title: mergedTitle && mergedTitle.trim() ? mergedTitle.trim() : targetNode.title,
           relatedCommits: JSON.stringify(mergedCommits),
           completedWork: JSON.stringify(mergedCompleted),
           pendingWork: JSON.stringify(mergedPending),
